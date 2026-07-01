@@ -31,14 +31,35 @@ import (
 	"github.com/grafana/grafana/pkg/util/testutil"
 )
 
-// NewDatabase provisions an isolated PostgreSQL database for an integration test and returns a DSN pointing at it.
-// Each call creates a brand-new, uniquely-named database so tests never share state.
-func NewDatabase(t testing.TB) string {
+// SkipIfUnavailable skips the test unless it is running against Postgres
+// (GRAFANA_TEST_DB=postgres) and not in short mode.
+func SkipIfUnavailable(t testing.TB) {
 	t.Helper()
 	testutil.SkipIntegrationTestInShortMode(t)
 	if os.Getenv("GRAFANA_TEST_DB") != "postgres" {
 		t.Skip("postgres integration test requires GRAFANA_TEST_DB=postgres")
 	}
+}
+
+// NewDatabase provisions an isolated PostgreSQL database for an integration test and returns a DSN pointing at it.
+// Each call creates a brand-new, uniquely-named database so tests never share state.
+// The database is dropped via t.Cleanup when the test finishes.
+func NewDatabase(t testing.TB) string {
+	t.Helper()
+	SkipIfUnavailable(t)
+	dsn, drop := CreateDatabase(t)
+	t.Cleanup(drop)
+	return dsn
+}
+
+// CreateDatabase creates a brand-new, uniquely-named PostgreSQL database and
+// returns a DSN pointing at it along with a function that drops it. Unlike
+// NewDatabase, the drop is NOT registered with t.Cleanup, so callers that need a
+// database to outlive a single test (e.g. a server shared across a package) can
+// control its lifetime themselves.
+func CreateDatabase(t testing.TB) (dsnStr string, drop func()) {
+	t.Helper()
+	SkipIfUnavailable(t)
 
 	name := uniqueDBName(t)
 	quotedName := pgx.Identifier{name}.Sanitize()
@@ -46,9 +67,7 @@ func NewDatabase(t testing.TB) string {
 
 	createDatabase(t, adminDSN, quotedName)
 
-	t.Cleanup(func() { dropDatabase(t, adminDSN, quotedName) })
-
-	return dsn(name)
+	return dsn(name), func() { dropDatabase(t, adminDSN, quotedName) }
 }
 
 // createDatabase creates a database via a maintenance connection.
